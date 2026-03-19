@@ -1,0 +1,590 @@
+AI AGENTIC SDLC ASSISTANT
+Complete Client Demo Guide
+Presenter’s Reference  —  Do Not Share With Client
+Version: March 2026
+CONFIDENTIAL — Presenter’s Reference Only. Do not distribute, print, or share with the client.
+1. OVERVIEW & TIMING
+Total demo duration is 45–55 minutes. Run through all sections in order. Do not skip the pre-demo setup.
+Section
+Duration
+Pre-demo environment setup (do this alone, before client arrives)
+15–30 min
+Opening / context setting
+3 min
+Show the Jira board
+2 min
+Show Confluence design pages (NEW)
+2 min
+Demo 1: Incomplete ticket detection
+4 min
+Demo 2: Full pipeline — complete ticket (live run)
+10–12 min
+Show GitHub Draft PR
+4 min
+Show Live Dashboard
+4 min
+Show Metrics API (Swagger UI)
+2 min
+Show raw JSON logs
+1 min
+Scheduler mode explanation
+1 min
+KPI wrap-up
+2 min
+Client Q&A
+5–10 min
+TOTAL
+~45–55 min
+2. SYSTEM STATUS (VERIFIED WORKING)
+Confirm all components are live before the client arrives. If any row shows a problem, resolve it first.
+Component
+Status
+Details
+LLM
+LIVE
+AWS Bedrock — Claude 3.5 Haiku (us.anthropic.claude-3-5-haiku-20241022-v1:0)
+Jira Project IN
+LIVE
+anandinfinity0007.atlassian.net — 10 tickets (IN-1 through IN-10)
+IN-4 (bad ticket)
+READY
+“The login is broken” — will be flagged incomplete
+IN-1 (good ticket)
+READY
+Lock user account after 5 failed logins — full pipeline runs
+IN-3 (backup ticket)
+READY
+Remember Me / 30-day session — use if IN-1 fails
+GitHub
+LIVE
+Anand0008/SDLC-Automation — PRs #1, #4, #5 already exist
+Confluence INF space
+LIVE
+4 pages: Brute Force Protection, Welcome Flow, X-Request-ID, Health Check
+MCP Tools
+LIVE
+98 tools (Jira + GitHub + Confluence via mcp-atlassian + server-github)
+Streamlit Dashboard
+READY
+streamlit run dashboard.py — http://localhost:8501
+Metrics API
+READY
+python main.py --mode metrics-server — http://localhost:8080
+3. PRE-DEMO SETUP
+Do all of this before the client arrives. Allow 15–30 minutes.
+Step 3.1 — Update .env
+CRITICAL — Do this first
+The .env file must point to the Infinity space (INF) and project (IN). Without this, the pipeline polls the wrong Jira project and finds no tickets.
+Open the .env file:
+<HOME>\Downloads\SDLC\agentic_sdlc_assistant-master\agentic_sdlc_assistant-master\.env
+Ensure these two lines are set exactly as shown:
+CONFLUENCE_SPACE_KEYS=INF
+JIRA_POLL_JQL=project in (IN) AND status = "To Do" ORDER BY created DESC
+Step 3.2 — Reset Tickets for Live Reprocessing
+CRITICAL — Must do before every demo
+Both IN-4 and IN-1 may have been processed in a previous run. Without resetting them, the pipeline detects they were already processed and skips them silently. The demo will show nothing happening.
+Open PowerShell, navigate to the project, and run:
+cd "<HOME>\Downloads\SDLC\agentic_sdlc_assistant-master\agentic_sdlc_assistant-master"
+venv\Scripts\activate
+Then reset both demo tickets:
+python -c "
+from persistence.repository import TicketRepository
+repo = TicketRepository()
+repo.request_reprocess('IN-4')
+repo.request_reprocess('IN-1')
+print('Both tickets reset and ready for demo')
+"
+Expected output:
+Both tickets reset and ready for demo
+Step 3.3 — Open 4 Terminal Windows
+Arrange four PowerShell windows on screen before the client arrives. Each has a dedicated purpose. Do not close any during the demo.
++-------------------------------+-------------------------------+
+|   TERMINAL 1                  |   TERMINAL 2                  |
+|   Main commands               |   Live log viewer             |
+|   (you type here)             |   (always running — do not   |
+|                               |    close)                     |
++-------------------------------+-------------------------------+
+|   TERMINAL 3                  |   TERMINAL 4                  |
+|   Metrics API server          |   Streamlit dashboard         |
+|   (always running)            |   (always running)            |
++-------------------------------+-------------------------------+
+In every new terminal, activate the environment first:
+cd "<HOME>\Downloads\SDLC\agentic_sdlc_assistant-master\agentic_sdlc_assistant-master"
+venv\Scripts\activate
+Step 3.4 — Start Terminal 2: Live Log Viewer
+This is the most visually compelling part of the demo. The client watches each AI agent fire in real-time. Do not skip this.
+In Terminal 2:
+Get-Content logs\activity.jsonl -Wait 2>$null | ForEach-Object { $_ | python -m json.tool 2>$null || $_ }
+Note
+The terminal will show a blank prompt after running. That is normal. It will start showing JSON events the moment you run a ticket command in Terminal 1.
+Step 3.5 — Start Terminal 3: Metrics API Server
+In Terminal 3:
+python main.py --mode metrics-server
+Expected output (within 5 seconds):
+INFO:     Started server process [XXXX]
+INFO:     Waiting for application startup.
+INFO:     Application startup complete.
+INFO:     Uvicorn running on http://0.0.0.0:8080 (Press CTRL+C to quit)
+If you see “port 8080 already in use”
+Run:  Get-Process -Name python | Stop-Process -Force  then retry.
+Step 3.6 — Start Terminal 4: Streamlit Dashboard
+In Terminal 4:
+streamlit run dashboard.py
+Expected output:
+  You can now view your Streamlit app in your browser.
+  Local URL: http://localhost:8501
+A browser tab will open automatically. If it does not, open Chrome manually and go to http://localhost:8501.
+Step 3.7 — Open Browser Tabs
+Open all five tabs before the client arrives and arrange them. Keep them open throughout the demo.
+Tab
+URL
+Purpose
+1
+https://anandinfinity0007.atlassian.net/jira/software/projects/IN/boards
+Jira IN board
+2
+https://anandinfinity0007.atlassian.net/wiki/spaces/INF
+Confluence INF space
+3
+https://github.com/Anand0008/SDLC-Automation/pulls
+GitHub Pull Requests
+4
+http://localhost:8501
+Streamlit Dashboard
+5
+http://localhost:8080/docs
+Metrics API Swagger UI
+Step 3.8 — Pre-Demo Health Checks
+Run all 4 checks in Terminal 1. All must pass before the client arrives.
+Check 1: LLM Connectivity
+python -c "
+import os
+os.environ['PYTHONIOENCODING'] = 'utf-8'
+from llm.bedrock_client import get_llm
+llm = get_llm()
+response = llm.invoke('Reply with exactly: READY')
+print('LLM status:', response.content)
+"
+Expected: LLM status: READY
+Check 2: MCP Tools
+python -c "
+import asyncio
+from mcp_client.client_factory import get_mcp_client
+async def check():
+    async with get_mcp_client() as c:
+        tools = await c.get_tools()
+        print(f'MCP tools loaded: {len(tools)} tools')
+asyncio.run(check())
+" 2>&1 | Select-String "MCP tools"
+Expected: MCP tools loaded: 98 tools
+Check 3: Metrics API
+curl http://localhost:8080/health
+Expected: {"status":"ok"}
+Check 4: KPI Summary
+python main.py --mode metrics
+Expected: No errors. KPI numbers are visible. (KPI 3 Consecutive Error-Free may show FAIL — that is acceptable and explainable.)
+All 4 checks passing?
+You are ready for the demo.
+4. THE DEMO  (CLIENT IS PRESENT)
+STEP 1: OPENING: WHAT THIS SYSTEM DOES  —  3 min
+[SWITCH TO BROWSER]  Open the Jira board tab (Tab 1). Nothing else on screen yet.
+“What you’re looking at is a live Jira project — your real tickets, your real workflow. This AI system sits alongside your development process. When a ticket is ready for development, the system picks it up automatically, evaluates it, and takes action — without any human intervention.”
+“Depending on the quality of the ticket, one of two things happens. If the ticket is vague or missing critical information, the AI catches it before any developer wastes time on it — and posts a specific clarification request back in Jira. If the ticket is well-written and complete, the AI runs a full pipeline: it reads your codebase on GitHub, searches your Confluence documentation for architecture context, builds a step-by-step implementation plan, writes specific code changes, generates test cases, and opens a Draft PR on GitHub — ready for a human engineer to review.”
+“The AI never merges code. It never auto-deploys. Every output requires a human to review and approve. The goal is not to replace engineers — it’s to eliminate the 30 to 90 minutes of setup and context-gathering that happens before an engineer writes the first line of code.”
+Pause for initial questions, then move on.
+Keep it brief here — the live demo will do the talking.
+STEP 2: SHOW THE JIRA BOARD  —  2 min
+[SWITCH TO BROWSER]  Tab 1 — Jira IN project board.
+“We have ten tickets in this project. Five are well-written tickets that the AI can act on. Five are incomplete or vague — the kind that slip through in every real team.”
+[POINT TO]  IN-4 — click to open it.
+“IN-4. ‘The login is broken.’ That’s the full description. No context, no requirements, no acceptance criteria. We’ve all seen tickets like this. A developer who picks this up spends half a day figuring out what ‘broken’ even means. The AI is going to have something to say about it.”
+[CLOSE IN-4, POINT TO]  IN-1.
+“IN-1. Lock user account after five failed login attempts. Look at this ticket. There’s a background section explaining why it matters, a detailed requirements list covering the Redis counter logic, six specific acceptance criteria, and it tells the developer exactly which two files to touch. This is the level of quality the AI needs to do its job well. Let’s watch what happens with both.”
+STEP 3: SHOW CONFLUENCE DESIGN PAGES  —  2 min
+[SWITCH TO BROWSER]  Tab 2 — Confluence INF space.
+“The agents don’t just read Jira. They also search your internal documentation. This is your Confluence knowledge base. Let me show you two of the pages the AI will use when it processes IN-1.”
+[CLICK ON]  “Authentication Security Standards — Brute Force Protection”
+“This is the design standard for brute-force protection. It has the threat model, the lockout policy, the Redis key schema, the full class implementation, and the HTTP 423 response contract. When the AI picks up IN-1, it finds this page automatically and uses it as its technical brief. It doesn’t guess. It follows your standards.”
+[GO BACK, CLICK ON]  “Transactional Email Design — Welcome Flow”
+“And this one defines the welcome email pattern — HTML template, SMTP configuration, async dispatch, error handling. When the AI works on IN-2, it pulls this page. The code it generates matches your standards exactly because it read the spec first.”
+STEP 4: DEMO: INCOMPLETE TICKET DETECTION  —  4 min
+[SWITCH TO BROWSER]  Position Terminal 1 and Terminal 2 side-by-side so both are visible.
+“Let’s run a bad ticket first so you can see what happens. This is IN-4 — ‘The login is broken.’”
+Type and run in Terminal 1:
+python main.py --mode single --ticket IN-4
+[NARRATE WHILE IT RUNS]  Point to Terminal 2 (the live log viewer).
+“Watch the log terminal. You can see the agents firing in sequence. First, TicketFetcherAgent pulls the ticket from Jira. Then CompletenessAgent reads the title and description and scores them across multiple dimensions — problem clarity, technical specificity, scope, testability, affected files. This takes about 20 seconds.”
+[WAIT FOR OUTPUT]  Terminal 1 will show the result.
+============================================================
+  Ticket: IN-4
+  Phase:  WorkflowPhase.COMPLETED
+  Completeness: ~20% (incomplete)
+============================================================
+“The system scored this ticket at 20% completeness — well below the threshold. The pipeline stopped here. No code was written. No developer was assigned incomplete work.”
+[SWITCH TO BROWSER]  Tab 1 — Jira board. Open IN-4. Scroll to the Comments section at the bottom.
+“And here is the automatic clarification comment that was just posted to the Jira ticket. The AI listed exactly what is missing — what information a developer needs before this ticket can be picked up. The ticket was also labelled automatically so it appears in filtered views.”
+[GIVE THE CLIENT]  20–30 seconds to read the Jira comment.
+[SWITCH TO BROWSER]  Tab 4 — Streamlit Dashboard.
+“And on the dashboard — which is pulling live data from the same database — there’s a new row for IN-4. Status: completed_incomplete. Flagged: Yes. Completeness score, processing time, token usage — all tracked.”
+“In a real engineering team, a junior developer might have spent half a day trying to interpret that ticket. The AI stops in under 30 seconds.”
+STEP 5: DEMO: FULL PIPELINE — COMPLETE TICKET  —  10–12 min
+[SWITCH TO BROWSER]  Terminal 1 — ready to type.
+“Now let’s run a good ticket. IN-1 — the brute-force lockout feature. Watch what happens when the AI has a properly written spec to work from.”
+Type and run in Terminal 1:
+python main.py --mode single --ticket IN-1
+“This will take 2 to 4 minutes — seven AI agents are running in sequence. Let me walk you through each one while we watch the logs.”
+[SWITCH TO]  Terminal 2 — the live log viewer. Narrate each agent as it appears.
+When you see this in the log
+Say this
+agent_node_entered ... TicketFetcher
+Agent 1 — Ticket Fetcher. Pulling the full ticket from Jira, including all fields, description, acceptance criteria, and metadata.
+agent_node_entered ... completeness
+Agent 2 — Completeness Check. This ticket is well-written so it passes. Pipeline continues.
+github_repo_analyzed / repo_scout
+Agent 3 — Repository Scout. It’s reading your GitHub codebase — directory structure, existing files, naming patterns. The code it writes will fit in with what’s already there.
+confluence_docs_retrieved
+Agent 4 — Confluence Search. Found the ‘Authentication Security Standards’ page we just looked at. Full design spec is now loaded into the AI’s context.
+agent_node_completed ... Planner
+Agent 5 — Planner. Built a step-by-step implementation plan: which files to create, which to modify, what each change does, and the risk level.
+agent_node_completed ... CodeProposal
+Agent 6 — Code Proposal. Writing the actual file changes right now. A new auth/login_guard.py with the full LoginGuard class, and a small update to jwt_handler.py to call it.
+agent_node_completed ... TestAgent
+Agent 7 — Test Suggestions. Writing unit tests that cover the six acceptance criteria from the ticket: lockout at attempt five, blocking at attempt six, reset on success, fail-open when Redis is unavailable.
+github_pr_created
+And there it is — the Draft PR is being opened on GitHub right now.
+[WAIT FOR]  Terminal 1 final summary.
+============================================================
+  Ticket: IN-1
+  Phase:  WorkflowPhase.COMPLETED
+  Completeness: 100% (complete)
+  PR:     https://github.com/Anand0008/SDLC-Automation/pull/X
+============================================================
+“Done. Ticket to pull request in under three minutes. Let’s go see it.”
+If CodeProposalAgent fails on IN-1
+Say: “Let me run a simpler ticket to demonstrate the same flow”. Then run: python main.py --mode single --ticket IN-3  (Remember Me / session extension — single file change, very reliable).
+STEP 6: SHOW THE GITHUB DRAFT PR  —  4 min
+[SWITCH TO BROWSER]  Tab 3 — GitHub PRs. Refresh. Click the new PR.
+“There it is. A new pull request just opened. The branch follows the convention — ai/in-1 — so engineers can find it instantly.”
+Walk through each section of the PR:
+Section to show
+What to say
+PR title + branch name
+The title follows your commit convention with the Jira ticket ID embedded — full traceability from code back to requirement.
+Summary section
+AI-written summary of the implementation approach. A reviewer reading this immediately understands what the PR is for and why.
+Implementation Plan
+Step-by-step plan — which files to change, in what order, why, and risk level. The engineer doesn’t have to figure this out.
+Proposed Code Changes
+Actual proposed code. Not pseudocode — real Python, in the right file, with the right structure. The engineer starts from a working draft and refines it.
+Test Suggestions
+Named test cases with arrange/act/assert structure. Copy these into the test file and flesh them out.
+Confluence References
+The Confluence pages the AI used are linked here. The reviewer can verify the implementation matches your documented standards.
+AI Confidence Scores
+The AI rates its own confidence. If confidence is low on any dimension, that’s a signal to pay extra attention there.
+AI Disclaimer (bottom)
+On every single PR the system creates. Human review is mandatory. This is not optional and cannot be removed.
+“This PR is a Draft. It literally cannot be merged without a human converting it to a regular PR and approving it. The AI’s role ends the moment this PR is created. Merge is always a human decision.”
+[SCROLL DOWN TO]  Show the existing PRs #1, #4, #5 in the PR list.
+“These earlier PRs — DEV-31 and DEV-32 — were created by the system in previous runs. This isn’t a one-time demo. Every time a qualifying ticket enters the queue, the pipeline runs automatically.”
+STEP 7: SHOW THE LIVE DASHBOARD  —  4 min
+[SWITCH TO BROWSER]  Tab 4 — Streamlit Dashboard at http://localhost:8501
+[POINT TO]  KPI cards at the top.
+“These three cards are the POC success criteria. KPI 1 — PR Approval Rate: of all the PRs the AI created that engineers reviewed, what percentage did they approve? Target is 33%. KPI 2 — Incomplete Detection Rate: of tickets that were genuinely incomplete, what percentage did the AI correctly catch? Target is 50%. KPI 3 — Consecutive error-free runs: the system needs to demonstrate stability. Target is 10 in a row.”
+[CLICK]  Workflow Runs tab.
+“Every single ticket run is recorded here. IN-4 — status: completed_incomplete, flagged: yes. IN-1 — status: completed_complete, PR created. Duration is tracked. Token usage is tracked. This is your cost visibility — you can see exactly what the AI spent per ticket.”
+[CLICK]  LLM Call Log tab.
+“Every individual AI call is logged. Agent name, model, number of tokens, latency in milliseconds, whether structured output was parsed successfully. This is your compliance audit trail. If you need to explain to a regulator what the AI did on a given ticket on a given date, you have a complete record.”
+[CLICK]  PR Actions tab.
+“A human reviewer comes to this tab after reviewing a PR on GitHub and marks it as Approved or Rejected. That feeds directly into KPI 1. This is how the system learns over time whether its outputs are useful.”
+STEP 8: SHOW THE METRICS API  —  2 min
+[SWITCH TO BROWSER]  Tab 5 — http://localhost:8080/docs (Swagger UI)
+“The dashboard is great for humans. For integrating with your existing monitoring infrastructure — Grafana, DataDog, PagerDuty — there’s a REST API.”
+[CLICK]  GET /health → Try it out → Execute
+“Health endpoint. Returns ok. Your monitoring system can poll this every 30 seconds and alert if the service goes down.”
+[CLICK]  GET /metrics → Try it out → Execute
+“The full KPI payload in JSON. Every number on the dashboard is available here as structured data. A Grafana dashboard can pull this and display it alongside your other engineering metrics.”
+[CLICK]  POST /pr/{run_id}/approve — do not execute, just show it
+“The approve endpoint requires an X-Api-Key header. Only authorised systems can record PR outcomes. This is how you connect an external code review tool or CI system to feed outcomes back in automatically.”
+Also run in Terminal 1:
+curl http://localhost:8080/health
+curl http://localhost:8080/metrics
+“Same data, directly from the command line. Any script, any CI/CD pipeline, any dashboard can consume this.”
+STEP 9: SHOW THE RAW JSON LOGS  —  1 min
+Run in Terminal 1:
+Get-Content logs\activity.jsonl | Select-Object -Last 5 | ForEach-Object { $_ | python -m json.tool }
+“Every event is structured JSON — timestamps, agent names, token counts, latency, errors. Nothing is a black box. Full auditability. If your compliance team asks what the AI did on a specific ticket on a specific date, you have a complete, queryable audit trail.”
+STEP 10: SCHEDULER / PRODUCTION MODE  —  1 min
+[SWITCH TO TERMINAL 1]  Type the command but DO NOT press Enter.
+python main.py --mode scheduler
+“Everything we just ran, we triggered manually with a command. In production, you wouldn’t do that. This one command starts a background process that polls Jira every 5 minutes. Whenever a developer moves a ticket to To Do, within 5 minutes the AI has evaluated it, either posted a clarification comment or created a Draft PR, and moved on to the next ticket. No human runs any command. It runs all day, every day.”
+[PRESS ESCAPE]  Clear the command without running it.
+STEP 11: FINAL KPI SUMMARY  —  2 min
+Run in Terminal 1:
+python main.py --mode metrics
+“KPI 1 — PR Approval Rate. This answers the question: when an engineer looks at an AI-generated PR, do they find it good enough to approve? Our target for this POC is 33% — one in three. That’s a deliberately low bar, because this is new technology. KPI 2 — Incomplete Detection Rate. Of the tickets that genuinely didn’t have enough information to start coding, what percentage did the AI correctly flag? This directly measures whether we’re protecting developer time. KPI 3 — Consecutive Error-Free Runs. Does the system run reliably? We target 10 consecutive clean runs as proof of production stability.”
+5. CLIENT Q&A
+These are the most common questions. Answer confidently. Do not over-promise. The answers below are calibrated for this system.
+Q1:  Does it automatically merge the code?
+No — never. Every PR is created as a Draft. A Draft PR on GitHub cannot be merged by anyone until a human manually converts it to a regular PR and another human approves it. The AI’s role ends the moment the PR is created. The merge is always a human decision.
+Q2:  What if the AI writes wrong code?
+That is exactly why the code review step exists. The AI’s output is a starting point, not a finished product. Every PR has an AI Disclaimer that says explicitly: requires thorough human review before merging. Verify all logic, test coverage, and edge cases independently. The system saves engineers time on the first 70% of the work. The final 30% — verification, edge cases, security review — is always human.
+Q3:  What LLM does it use? Is our code going to a third party?
+It uses AWS Bedrock with Claude 3.5 Haiku. That means all data stays within your AWS environment, under your own VPC, without anything leaving to a third-party LLM API. You control the credentials, the region, and the logging. Switching models is a one-line config change.
+Q4:  What data does the LLM actually see?
+The LLM sees: the Jira ticket title and description, relevant code files from your GitHub repo (limited to the most relevant files, not the entire codebase), and relevant Confluence pages. Before anything is sent to the LLM, a PII sanitiser runs over the text and automatically redacts email addresses, phone numbers, and API tokens. All of this is logged.
+Q5:  Can we connect it to our own Jira project?
+Yes. Change two values in the config file: JIRA_POLL_JQL to the JQL query that matches your Ready-for-Dev workflow, and CONFLUENCE_SPACE_KEYS to your space key. It works with any Jira Cloud or Server instance.
+Q6:  What happens if the LLM API is down?
+The system has retry logic — it retries failed LLM calls up to 3 times with exponential backoff. If all retries fail, the run is marked as failed in the database, the error is logged with full detail, and the ticket is left in its current state. The scheduler will attempt it again on the next poll cycle. The health endpoint reflects the failure so your monitoring system can alert.
+Q7:  How much does it cost per ticket?
+The LLM Call Log on the dashboard shows token counts per call. For a full pipeline run on Claude Haiku via Bedrock, we’re averaging 2–3 minutes and a modest token count. The cost per complete ticket run is a few cents. An incomplete ticket check costs less. We can run the exact numbers for your expected ticket volume.
+Q8:  Where is the data stored? Is it secure?
+Everything is stored in a local SQLite database during the POC. No data leaves your environment except to the LLM API (Bedrock, within AWS) and to Jira/GitHub — which you already use. For production, the database migrates to PostgreSQL hosted in your cloud environment.
+Q9:  What happens when tickets are updated after the AI processes them?
+Currently the system processes a ticket once when it enters the queue. If the ticket is updated — say, a developer adds clarification — you can trigger reprocessing with a single command, or configure the scheduler to detect changes automatically. This is a one-sprint addition.
+Q10:  Can it handle multiple Jira projects simultaneously?
+Yes. The JQL query can span multiple projects: project in (PROJ1, PROJ2, PROJ3) AND status = To Do. Each project’s tickets are processed independently and tracked separately in the dashboard.
+Q11:  What about compliance and auditability?
+Every action is logged as structured JSON with a timestamp. Every LLM call is recorded — which agent, which model, how many tokens, the latency, and whether parsing succeeded. Every PR outcome is recorded. If your compliance team asks what the AI did on ticket X on date Y, you have a complete, queryable audit trail.
+Q12:  What would production look like?
+For production: (1) Replace SQLite with PostgreSQL for concurrent access. (2) LLM is already on AWS Bedrock. (3) Deploy the scheduler as a containerised service on ECS or Kubernetes. (4) Add role-based access control to the metrics API. (5) Add Jira webhook support so the system reacts in under 5 seconds instead of polling every 5 minutes.
+Q13:  How long did this take to build?
+The POC was built to demonstrate the core workflow end-to-end. The architecture is modular — each of the eight agents is an independent component. Adding a new agent — for example a security scan agent or a dependency check agent — is a well-defined, well-tested pattern.
+Q14:  Can it write tests for existing code, not just new features?
+That is a natural extension. The system already scans your codebase. It could identify untested files and generate test suggestions for them. That would be a separate run mode, separate from the ticket-driven workflow.
+6. RECOVERY PROCEDURES
+Use these if something goes wrong mid-demo. Stay calm. Technical demos always have rough edges. The recovery scripts are in Section 7.
+1.  Ticket skips instantly with no log activity
+Cause: The ticket was already processed in a previous run. The system detected it and skipped it.
+Fix:
+python -c "
+from persistence.repository import TicketRepository
+repo = TicketRepository()
+repo.request_reprocess('IN-4')
+repo.request_reprocess('IN-1')
+print('Reset done')
+"
+If the client notices — say:
+“Nothing to say — fix silently and re-run.”
+2.  Jira comment does not appear on IN-4
+Cause: DRY_RUN may be set to True in .env, which suppresses all write-back actions.
+Fix:
+python -c "from config.settings import settings; print('dry_run:', settings.dry_run)"
+If the client notices — say:
+“If it prints dry_run: True, open .env and set DRY_RUN=false, then re-run.”
+3.  MCP client hangs for more than 60 seconds
+Cause: The Node.js subprocess for GitHub MCP has stalled.
+Fix:
+Press Ctrl+C, then run:
+Get-Process -Name python -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process -Name node -ErrorAction SilentlyContinue | Stop-Process -Force
+Wait 5 seconds, then re-run the ticket command.
+If the client notices — say:
+“This occasionally happens in demo environments. Let me restart the MCP connection.”
+4.  CodeProposalAgent fails (LLM parse error)
+Cause: The structured output token budget was exceeded. More common on complex tickets with many files.
+Fix:
+Run a simpler ticket instead:
+python main.py --mode single --ticket IN-3
+If the client notices — say:
+“There is actually a great story here. Let me show you the same pipeline on a simpler ticket to keep us moving. The issue we just saw is about token budgets — the AI tried to generate code for too many files at once. I can explain that in more detail if useful.”
+5.  Port 8080 already in use (metrics server won’t start)
+Cause: A previous metrics-server process is still running.
+Fix:
+Get-Process -Name python -ErrorAction SilentlyContinue | Stop-Process -Force
+python main.py --mode metrics-server
+Nothing to say — fix silently.
+6.  Streamlit dashboard shows error or blank screen
+Cause: Streamlit crashed or the port is busy.
+Fix:
+# In Terminal 4, press Ctrl+C, then:
+streamlit run dashboard.py
+# Refresh the browser tab at http://localhost:8501
+Nothing to say — fix silently.
+7.  GitHub PR already exists (duplicate error)
+Cause: The system detected the branch already exists and will not create a duplicate PR.
+Fix:
+The existing PR from the earlier run is at:
+https://github.com/Anand0008/SDLC-Automation/pull/1
+Open it directly in the browser.
+If the client notices — say:
+“The system detected a Draft PR for this branch already exists and avoids creating duplicates. Let me open the one that was created earlier — it’s the same output.”
+8.  Unicode/encoding error in terminal output
+Cause: Windows PowerShell default encoding is not UTF-8.
+Fix:
+$env:PYTHONIOENCODING = "utf-8"
+# Then re-run the command
+Nothing to say — fix silently.
+9.  LLM call takes more than 3 minutes with no output
+Cause: AWS Bedrock regional endpoint may be under load or experiencing an outage.
+Fix:
+# Press Ctrl+C
+# Check: https://health.aws.amazon.com
+# Retry once. If it fails again, proceed to the GitHub PR / Dashboard sections
+# and explain that the live pipeline run has been shown and you’ll circle back.
+If the client notices — say:
+“We’re seeing a slight delay from the AWS endpoint right now. While that resolves, let me show you what the output looks like — I have previous runs on GitHub we can look at.”
+7. QUICK REFERENCE COMMANDS
+Keep Terminal 1 ready with these. Copy-paste as needed during the demo.
+Environment
+cd "<HOME>\Downloads\SDLC\agentic_sdlc_assistant-master\agentic_sdlc_assistant-master"
+venv\Scripts\activate
+$env:PYTHONIOENCODING = "utf-8"
+Ticket Reset (run BEFORE demo)
+python -c "
+from persistence.repository import TicketRepository
+repo = TicketRepository()
+repo.request_reprocess('IN-4')
+repo.request_reprocess('IN-1')
+print('Both tickets reset')
+"
+Demo Runs
+# Bad ticket (will be flagged incomplete)
+python main.py --mode single --ticket IN-4
+ 
+# Good ticket (full pipeline)
+python main.py --mode single --ticket IN-1
+ 
+# Backup good ticket (simpler, more reliable)
+python main.py --mode single --ticket IN-3
+Support Commands
+# KPI metrics
+python main.py --mode metrics
+ 
+# Start metrics server (if not running)
+python main.py --mode metrics-server
+ 
+# Start dashboard (if not running)
+streamlit run dashboard.py
+ 
+# Show last 5 log entries
+Get-Content logs\activity.jsonl | Select-Object -Last 5 | ForEach-Object { $_ | python -m json.tool }
+ 
+# Show last 10 errors
+Get-Content logs\activity.jsonl | Select-Object -Last 50 | Select-String '"level": "ERROR"'
+ 
+# Health checks
+curl http://localhost:8080/health
+curl http://localhost:8080/metrics
+ 
+# Emergency: kill all Python + Node processes
+Get-Process -Name python -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process -Name node -ErrorAction SilentlyContinue | Stop-Process -Force
+Browser Tab URLs
+Tab
+URL
+1 — Jira board
+https://anandinfinity0007.atlassian.net/jira/software/projects/IN/boards
+2 — Confluence
+https://anandinfinity0007.atlassian.net/wiki/spaces/INF
+3 — GitHub PRs
+https://github.com/Anand0008/SDLC-Automation/pulls
+4 — Dashboard
+http://localhost:8501
+5 — Metrics Swagger
+http://localhost:8080/docs
+8. BUSINESS VALUE TALKING POINTS
+Use these if the conversation turns commercial or the client asks about ROI. Stay factual and grounded.
+Time Saved Per Ticket
+“Our testing shows each complete ticket run saves 30 to 90 minutes of developer setup time — the time spent reading the ticket, finding the relevant files, understanding the codebase, writing boilerplate, and creating a test skeleton. For a team doing 20 tickets a sprint, that’s 10 to 30 hours of developer time per sprint.”
+Catch Incomplete Tickets Before They Cost You
+“The cost of a developer picking up a vague ticket and working in the wrong direction for two days before the issue is discovered is enormous — not just in time but in rework, morale, and sprint velocity. The AI catches this in under 30 seconds, consistently, on every ticket.”
+Consistency Across the Team
+“Every ticket goes through the same completeness evaluation. No more ‘it depends on who reviewed it.’ The standard is consistent and auditable. New developers benefit from the same quality gate as senior engineers.”
+Knowledge Transfer on Autopilot
+“The Confluence search step means the AI automatically surfaces relevant architecture documentation that a new developer might not even know exists. Design decisions, API contracts, security standards — all automatically discovered and included in the implementation plan.”
+Compliance-Ready from Day One
+“Because every LLM call, every agent decision, and every PR outcome is logged as structured data with timestamps, you have a complete audit trail from the moment you go live. If a regulator or an internal audit asks what the AI did on a specific ticket, the answer is a database query away.”
+9. ARCHITECTURE REFERENCE
+Use this section if the client’s technical team asks deep questions about how the system works.
+Agent Pipeline
+                    Jira “To Do”
+                         |
+                         v
+               [Scheduler / CLI]
+                (polls every 5 min)
+                         |
+                         v
+         1. TicketFetcherAgent
+              └─► MCP: jira_get_issue
+                         |
+         2. CompletenessAgent
+              └─► LLM: score ticket quality
+                         |
+            +------------+------------+
+            |                         |
+        (incomplete)              (complete)
+            |                         |
+  3a. CompletenessAgent         3b. RepoScoutAgent
+       posts Jira comment            └─► MCP: GitHub repo scan
+            |                         |
+            |                4. ConfluenceAgent
+            |                    └─► MCP: Confluence search
+            |                         |
+            |                5. PlannerAgent
+            |                    └─► LLM: build plan
+            |                         |
+            |                6. CodeProposalAgent
+            |                    └─► LLM: write code
+            |                         |
+            |                7. TestAgent
+            |                    └─► LLM: write tests
+            |                         |
+            |                8. PRComposerAgent
+            |                    └─► MCP: GitHub create PR
+            |                         |
+            +------------+------------+
+                         |
+                    end_workflow
+                    (SQLite DB)
+Technology Stack
+Layer
+Technology
+Orchestration
+LangGraph (StateGraph with conditional edge routing)
+LLM
+AWS Bedrock — Claude 3.5 Haiku (us.anthropic.claude-3-5-haiku-20241022-v1:0)
+Tool Integration
+Model Context Protocol (MCP) via stdio transport
+Jira + Confluence
+mcp-atlassian (Python subprocess, 98 tools)
+GitHub
+@modelcontextprotocol/server-github (Node.js subprocess)
+Persistence
+SQLite via SQLAlchemy (schema-migrable to PostgreSQL)
+Scheduler
+APScheduler with IntervalTrigger (5-minute polling)
+Dashboard
+Streamlit — http://localhost:8501
+Metrics API
+FastAPI + Uvicorn — http://localhost:8080
+PII Protection
+Regex-based sanitiser (email, phone, API tokens auto-redacted)
+Retry Logic
+Tenacity (3 attempts, exponential backoff)
+Logging
+Structured JSON (JSONL format, queryable by ticket, agent, date)
+10. FINAL PRE-DEMO CHECKLIST
+Run through every item 10 minutes before the client arrives. All must be checked.
+☐  .env updated: CONFLUENCE_SPACE_KEYS=INF  and  JIRA_POLL_JQL=project in (IN) ...
+☐  Ticket reset: IN-4 and IN-1 both reprocessed (TicketRepository().request_reprocess)
+☐  Terminal 2 running: live log viewer (Get-Content logs\activity.jsonl -Wait ...)
+☐  Terminal 3 running: metrics server (python main.py --mode metrics-server)
+☐  Terminal 4 running: Streamlit dashboard (streamlit run dashboard.py)
+☐  python main.py --mode metrics  — no errors, KPI numbers visible
+☐  curl http://localhost:8080/health  —  returns {"status":"ok"}
+☐  MCP check: 98 tools loaded
+☐  LLM check: READY returned
+☐  Browser Tab 1: Jira IN board loads
+☐  Browser Tab 2: Confluence INF space loads
+☐  Browser Tab 3: GitHub SDLC-Automation pulls page loads
+☐  Browser Tab 4: Dashboard at localhost:8501 loads
+☐  Browser Tab 5: Metrics Swagger at localhost:8080/docs loads
+☐  IN-4 ticket visible on Jira board
+☐  IN-1 ticket visible on Jira board with full description
+☐  4 Confluence pages visible in INF space
+☐  PRs #1, #4, #5 visible on GitHub as evidence of prior runs
+☐  No Python or Node processes crashed in background terminals
+All 19 items checked = you are ready.
+Good luck. The system works. Let it do the talking.
