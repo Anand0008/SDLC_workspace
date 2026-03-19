@@ -1,0 +1,761 @@
+﻿diff --git a/agents/base_agent.py b/agents/base_agent.py
+index 9811a57..c7846ca 100644
+--- a/agents/base_agent.py
++++ b/agents/base_agent.py
+@@ -1,6 +1,7 @@
+ from __future__ import annotations
+ 
+ import asyncio
++import time
+ from abc import ABC, abstractmethod
+ from typing import Any, Optional
+ 
+@@ -12,6 +13,10 @@ from llm.llm_logger import LLMCallRecord, llm_logger
+ from app_logging.activity_logger import ActivityLogger
+ from schemas.workflow_state import WorkflowState
+ 
++# Maximum number of LLM invocations per structured-output call when Bedrock
++# returns a None parsed result (parse failure without raising an exception).
++_MAX_PARSE_RETRIES = 3
++
+ 
+ class BaseAgent(ABC):
+     """
+@@ -50,10 +55,13 @@ class BaseAgent(ABC):
+         Invoke LLM with structured output (Pydantic schema via with_structured_output).
+         Returns (parsed_result, call_id).
+ 
++        Retries up to _MAX_PARSE_RETRIES times when Bedrock returns a None
++        parsed result (parse failure without raising an exception).
++
+         Every invocation is logged to logs/llm_calls.jsonl and SQLite.
+         """
+         llm_structured = self.llm.with_structured_output(
+-            output_schema, include_raw=False, method="function_calling"
++            output_schema, include_raw=True, method="function_calling"
+         )
+ 
+         messages = [
+@@ -61,27 +69,47 @@ class BaseAgent(ABC):
+             HumanMessage(content=human_prompt),
+         ]
+ 
+-        parsed_output, record = llm_logger.invoke_and_log(
+-            llm=llm_structured,
+-            messages=messages,
+-            run_id=run_id,
+-            ticket_id=ticket_id,
+-            agent_name=self.agent_name,
+-            prompt_template_name=prompt_template_name,
+-            output_schema_name=output_schema.__name__,
+-        )
+-
+-        self.logger.info(
+-            "llm_call_completed",
+-            ticket_id=ticket_id,
+-            run_id=run_id,
+-            call_id=record.call_id,
+-            latency_ms=round(record.latency_ms, 1),
+-            tokens=record.total_token_count,
+-            parsed_ok=record.parsed_successfully,
+-        )
+-
+-        return parsed_output, record.call_id
++        parsed_output = None
++        last_call_id = None
++
++        for attempt in range(1, _MAX_PARSE_RETRIES + 1):
++            parsed_output, record = llm_logger.invoke_and_log(
++                llm=llm_structured,
++                messages=messages,
++                run_id=run_id,
++                ticket_id=ticket_id,
++                agent_name=self.agent_name,
++                prompt_template_name=prompt_template_name,
++                output_schema_name=output_schema.__name__,
++            )
++            last_call_id = record.call_id
++
++            self.logger.info(
++                "llm_call_completed",
++                ticket_id=ticket_id,
++                run_id=run_id,
++                call_id=record.call_id,
++                latency_ms=round(record.latency_ms, 1),
++                tokens=record.total_token_count,
++                parsed_ok=record.parsed_successfully,
++                attempt=attempt,
++            )
++
++            if parsed_output is not None:
++                break
++
++            if attempt < _MAX_PARSE_RETRIES:
++                self.logger.warning(
++                    "llm_parse_failed_retrying",
++                    ticket_id=ticket_id,
++                    run_id=run_id,
++                    schema=output_schema.__name__,
++                    attempt=attempt,
++                    parse_error=record.parse_error,
++                )
++                time.sleep(2 ** attempt)  # 2 s, 4 s back-off
++
++        return parsed_output, last_call_id
+ 
+     # ΓöÇΓöÇ Async bridge ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+ 
+diff --git a/agents/code_proposal_agent.py b/agents/code_proposal_agent.py
+index 61b414f..4920148 100644
+--- a/agents/code_proposal_agent.py
++++ b/agents/code_proposal_agent.py
+@@ -70,7 +70,22 @@ class CodeProposalAgent(BaseAgent):
+             )
+ 
+             if result is None:
+-                raise ValueError("LLM returned None for CodeProposal")
++                # Bedrock could not parse a CodeProposal even after retries in
++                # invoke_llm_structured.  Log a warning and continue the
++                # pipeline without a code proposal rather than halting.
++                self.logger.warning(
++                    "agent_node_skipped_no_parse",
++                    ticket_id=ticket_id,
++                    run_id=run_id,
++                    reason="LLM returned None for CodeProposal after all retries",
++                )
++                return {
++                    "code_proposal": None,
++                    "current_phase": WorkflowPhase.SUGGESTING_TESTS,
++                    "llm_call_ids": [call_id] if call_id else [],
++                    "total_llm_calls": state.get("total_llm_calls", 0) + 1,
++                    "errors": ["code_proposal: LLM returned None after all retries (skipped)"],
++                }
+ 
+             result.ticket_id = ticket_id
+ 
+diff --git a/agents/pr_composer_agent.py b/agents/pr_composer_agent.py
+index 3598a06..0c99d2f 100644
+--- a/agents/pr_composer_agent.py
++++ b/agents/pr_composer_agent.py
+@@ -7,7 +7,7 @@ from typing import Optional
+ from agents.base_agent import BaseAgent
+ from config.settings import settings
+ from app_logging.activity_logger import ActivityLogger
+-from mcp_client.client_factory import filter_github_tools, get_mcp_client
++from mcp_client.client_factory import filter_github_tools, filter_jira_tools, get_mcp_client
+ from prompts.pr_composer_prompt import PR_TITLE_SYSTEM
+ from schemas.pr import PRCompositionResult, PRStatus
+ from schemas.workflow_state import WorkflowPhase, WorkflowState
+@@ -146,7 +146,6 @@ def _detect_lang(file_path: str) -> str:
+ 
+ async def _create_branch(tools: list, owner: str, repo: str, branch_name: str, base_branch: str) -> bool:
+     """Create a new branch from base_branch."""
+-    # Get base SHA first
+     get_branch = find_tool(tools, "get_branch") or find_tool(tools, "branch", "get")
+     create_branch = find_tool(tools, "create_branch")
+ 
+@@ -167,7 +166,6 @@ async def _create_branch(tools: list, owner: str, repo: str, branch_name: str, b
+         return True
+     except Exception as exc:
+         err_str = str(exc)
+-        # Branch already exists ΓÇö treat as success so we can push to it and create the PR
+         if "already exists" in err_str.lower() or "reference already exists" in err_str.lower():
+             logger.info("github_branch_already_exists", branch=branch_name)
+             return True
+@@ -187,30 +185,29 @@ async def _push_implementation_file(
+     file_path = f"ai_proposals/{ticket_id}/IMPLEMENTATION_PLAN.md"
+     commit_message = f"chore({ticket_id}): add AI-generated implementation plan"
+ 
+-    # Prefer create_or_update_file (single file, base64 content)
+-    create_tool = find_tool(tools, "create_or_update_file")
++    # Prefer push_files (accepts raw text content directly)
+     push_tool = find_tool(tools, "push_files")
++    create_tool = find_tool(tools, "create_or_update_file")
+ 
+     try:
+-        if create_tool:
+-            import base64
+-            content_b64 = base64.b64encode(pr_body.encode()).decode()
+-            await create_tool.ainvoke({
++        if push_tool:
++            await push_tool.ainvoke({
+                 "owner": owner,
+                 "repo": repo,
+-                "path": file_path,
+-                "message": commit_message,
+-                "content": content_b64,
+                 "branch": branch_name,
++                "message": commit_message,
++                "files": [{"path": file_path, "content": pr_body}],
+             })
+-        elif push_tool:
+-            # push_files expects a 'files' array with raw (non-base64) content
+-            await push_tool.ainvoke({
++        elif create_tool:
++            # The MCP GitHub server's create_or_update_file accepts plain text
++            # and handles base64 encoding internally ΓÇö do NOT encode here
++            await create_tool.ainvoke({
+                 "owner": owner,
+                 "repo": repo,
+-                "branch": branch_name,
++                "path": file_path,
+                 "message": commit_message,
+-                "files": [{"path": file_path, "content": pr_body}],
++                "content": pr_body,
++                "branch": branch_name,
+             })
+         else:
+             logger.warning("github_push_file_tool_not_found")
+@@ -218,6 +215,49 @@ async def _push_implementation_file(
+         logger.warning("github_push_file_failed", error=str(exc))
+ 
+ 
++async def _find_existing_pr(tools: list, owner: str, repo: str, branch_name: str) -> Optional[dict]:
++    """Find an existing open PR for the given head branch."""
++    list_prs = find_tool(tools, "list_pull_requests")
++    if not list_prs:
++        logger.warning("github_list_pull_requests_tool_not_found")
++        return None
++
++    try:
++        raw = await list_prs.ainvoke({
++            "owner": owner,
++            "repo": repo,
++            "state": "open",
++            "head": f"{owner}:{branch_name}",
++        })
++        result = unwrap_tool_result(raw)
++        # Result may be a list directly or wrapped in a key
++        prs = result if isinstance(result, list) else result.get("pull_requests", result.get("items", []))
++        if prs:
++            return prs[0] if isinstance(prs, list) else None
++    except Exception as exc:
++        logger.warning("github_list_prs_failed", error=str(exc))
++    return None
++
++
++async def _update_pull_request(tools: list, owner: str, repo: str, pr_number: int, title: str, body: str) -> Optional[dict]:
++    """Update an existing PR's title and body."""
++    update_pr = find_tool(tools, "update_pull_request")
++    if not update_pr:
++        return None
++    try:
++        raw = await update_pr.ainvoke({
++            "owner": owner,
++            "repo": repo,
++            "pull_number": pr_number,
++            "title": title,
++            "body": body,
++        })
++        return unwrap_tool_result(raw)
++    except Exception as exc:
++        logger.warning("github_update_pr_failed", error=str(exc))
++        return None
++
++
+ async def _create_pull_request(
+     tools: list,
+     owner: str,
+@@ -233,16 +273,130 @@ async def _create_pull_request(
+     if not create_pr:
+         raise RuntimeError("create_pull_request tool not found in GitHub MCP")
+ 
+-    raw = await create_pr.ainvoke({
+-        "owner": owner,
+-        "repo": repo,
+-        "title": title,
+-        "body": body,
+-        "head": head_branch,
+-        "base": base_branch,
+-        "draft": draft,
+-    })
+-    return unwrap_tool_result(raw)
++    try:
++        raw = await create_pr.ainvoke({
++            "owner": owner,
++            "repo": repo,
++            "title": title,
++            "body": body,
++            "head": head_branch,
++            "base": base_branch,
++            "draft": draft,
++        })
++        return unwrap_tool_result(raw)
++    except Exception as exc:
++        err_str = str(exc)
++        # Handle duplicate PR ΓÇö GitHub returns 422 when a PR already exists for this branch
++        if "422" in err_str or "already exists" in err_str.lower():
++            logger.info("github_pr_already_exists_finding_existing", branch=head_branch)
++            existing = await _find_existing_pr(tools, owner, repo, head_branch)
++            if existing:
++                pr_number = existing.get("number")
++                logger.info("github_existing_pr_found", pr_number=pr_number)
++                # Update the existing PR with fresh content
++                await _update_pull_request(tools, owner, repo, pr_number, title, body)
++                return existing
++            # Could not find it ΓÇö re-raise original
++        raise
++
++
++async def _transition_jira_ticket(ticket_id: str, target_status_name: str = "In Review") -> bool:
++    """Transition a Jira ticket to the given status by finding the matching transition."""
++    try:
++        async with get_mcp_client() as client:
++            all_tools = await client.get_tools()
++            jira_tools = filter_jira_tools(all_tools)
++
++            # Get available transitions
++            get_transitions = find_tool(jira_tools, "jira_get_transitions") or find_tool(jira_tools, "transitions")
++            if not get_transitions:
++                logger.warning("jira_get_transitions_tool_not_found")
++                return False
++
++            raw = await get_transitions.ainvoke({"issue_key": ticket_id})
++            transitions_data = unwrap_tool_result(raw)
++            transitions = (
++                transitions_data
++                if isinstance(transitions_data, list)
++                else transitions_data.get("transitions", [])
++            )
++
++            # Find a transition whose name contains our target (case-insensitive)
++            # Fallback order: "In Review" ΓåÆ "In Progress" ΓåÆ "Done"
++            candidates = [target_status_name, "In Review", "In Progress", "Done"]
++            chosen_transition = None
++            for candidate in candidates:
++                for t in transitions:
++                    name = (t.get("name") or t.get("to", {}).get("name", "")).lower()
++                    if candidate.lower() in name:
++                        chosen_transition = t
++                        break
++                if chosen_transition:
++                    break
++
++            if not chosen_transition:
++                logger.warning(
++                    "jira_no_matching_transition",
++                    ticket_id=ticket_id,
++                    available=[t.get("name") for t in transitions],
++                )
++                return False
++
++            transition_id = chosen_transition.get("id")
++            transition_name = chosen_transition.get("name")
++
++            # Execute the transition
++            do_transition = find_tool(jira_tools, "jira_transition_issue") or find_tool(jira_tools, "transition_issue")
++            if not do_transition:
++                logger.warning("jira_transition_issue_tool_not_found")
++                return False
++
++            await do_transition.ainvoke({
++                "issue_key": ticket_id,
++                "transition_id": str(transition_id),
++            })
++            logger.info("jira_ticket_transitioned", ticket_id=ticket_id, transition=transition_name)
++            return True
++
++    except Exception as exc:
++        logger.warning("jira_transition_failed", ticket_id=ticket_id, error=str(exc))
++        return False
++
++
++async def _post_jira_pr_comment(ticket_id: str, pr_url: str, pr_number: Optional[int], branch_name: str) -> bool:
++    """Post a comment on the Jira ticket with the PR link."""
++    try:
++        async with get_mcp_client() as client:
++            all_tools = await client.get_tools()
++            jira_tools = filter_jira_tools(all_tools)
++
++            add_comment = find_tool(jira_tools, "jira_add_comment") or find_tool(jira_tools, "add_comment")
++            if not add_comment:
++                logger.warning("jira_add_comment_tool_not_found")
++                return False
++
++            pr_ref = f"#{pr_number}" if pr_number else "draft"
++            comment_body = (
++                f"≡ƒñû **AI SDLC Assistant** has processed this ticket and created a draft Pull Request.\n\n"
++                f"**Pull Request:** [{pr_ref}]({pr_url})\n"
++                f"**Branch:** `{branch_name}`\n\n"
++                f"The PR includes:\n"
++                f"- Implementation plan with step-by-step changes\n"
++                f"- Proposed code diffs\n"
++                f"- Test suggestions\n\n"
++                f"_Please review the AI-generated proposal carefully before merging._"
++            )
++
++            await add_comment.ainvoke({
++                "issue_key": ticket_id,
++                "body": comment_body,
++            })
++            logger.info("jira_pr_comment_posted", ticket_id=ticket_id)
++            return True
++
++    except Exception as exc:
++        logger.warning("jira_comment_failed", ticket_id=ticket_id, error=str(exc))
++        return False
+ 
+ 
+ async def _do_create_pr(state: dict) -> PRCompositionResult:
+@@ -270,7 +424,7 @@ async def _do_create_pr(state: dict) -> PRCompositionResult:
+         if branch_created:
+             await _push_implementation_file(gh_tools, owner, repo, branch_name, ticket_id, pr_body)
+ 
+-        # Create draft PR
++        # Create (or find/update) draft PR
+         reviewers = settings.default_reviewers_list
+         pr_data = await _create_pull_request(
+             gh_tools, owner, repo,
+@@ -285,6 +439,10 @@ async def _do_create_pr(state: dict) -> PRCompositionResult:
+     pr_url = pr_data.get("html_url") or pr_data.get("url")
+     pr_number = pr_data.get("number")
+ 
++    # Post Jira comment with PR link (status transition is left to human reviewers)
++    if pr_url:
++        await _post_jira_pr_comment(ticket_id, pr_url, pr_number, branch_name)
++
+     return PRCompositionResult(
+         ticket_id=ticket_id,
+         status=PRStatus.CREATED if pr_url else PRStatus.FAILED,
+diff --git a/llm/llm_logger.py b/llm/llm_logger.py
+index 45c3c5b..9204ba3 100644
+--- a/llm/llm_logger.py
++++ b/llm/llm_logger.py
+@@ -129,32 +129,68 @@ class LLMLogger:
+             response = with_llm_retry(llm.invoke)(messages)
+             latency_ms = (time.monotonic() - start) * 1000
+ 
+-            raw_response = (
+-                str(response.content)
+-                if hasattr(response, "content")
+-                else str(response)
+-            )
+-
+-            # Token counts
+-            if hasattr(response, "usage_metadata") and response.usage_metadata:
+-                prompt_tokens = response.usage_metadata.get("input_tokens")
+-                completion_tokens = response.usage_metadata.get("output_tokens")
+-                total_tokens = response.usage_metadata.get("total_tokens")
+-
+-            if hasattr(response, "response_metadata") and response.response_metadata:
+-                stop_reason = response.response_metadata.get("stop_reason")
+-
+-            # Parse
+-            if parse_fn:
+-                try:
+-                    parsed_output = parse_fn(response)
+-                    parsed_successfully = True
+-                except Exception as pe:
+-                    parse_error = str(pe)
++            # with_structured_output(include_raw=True) returns a dict:
++            #   {"raw": AIMessage, "parsed": <PydanticModel|None>, "parsing_error": <Exception|None>}
++            # Plain llm.invoke() returns an AIMessage directly.
++            if isinstance(response, dict) and "raw" in response:
++                raw_msg = response.get("raw")
++                parsed_output = response.get("parsed")
++                parsing_err = response.get("parsing_error")
++
++                raw_response = (
++                    str(raw_msg.content)
++                    if hasattr(raw_msg, "content")
++                    else str(raw_msg)
++                )
++
++                # Token counts come from the underlying AIMessage
++                if hasattr(raw_msg, "usage_metadata") and raw_msg.usage_metadata:
++                    prompt_tokens = raw_msg.usage_metadata.get("input_tokens")
++                    completion_tokens = raw_msg.usage_metadata.get("output_tokens")
++                    total_tokens = raw_msg.usage_metadata.get(
++                        "total_tokens",
++                        (prompt_tokens or 0) + (completion_tokens or 0),
++                    )
++
++                if hasattr(raw_msg, "response_metadata") and raw_msg.response_metadata:
++                    stop_reason = raw_msg.response_metadata.get("stop_reason")
++
++                if parsing_err:
++                    parse_error = str(parsing_err)
+                     parsed_successfully = False
++                else:
++                    parsed_successfully = parsed_output is not None
++
+             else:
+-                parsed_output = response
+-                parsed_successfully = True
++                # Plain AIMessage (no structured output wrapper)
++                raw_response = (
++                    str(response.content)
++                    if hasattr(response, "content")
++                    else str(response)
++                )
++
++                if hasattr(response, "usage_metadata") and response.usage_metadata:
++                    prompt_tokens = response.usage_metadata.get("input_tokens")
++                    completion_tokens = response.usage_metadata.get("output_tokens")
++                    total_tokens = response.usage_metadata.get(
++                        "total_tokens",
++                        (prompt_tokens or 0) + (completion_tokens or 0),
++                    )
++
++                if hasattr(response, "response_metadata") and response.response_metadata:
++                    stop_reason = response.response_metadata.get("stop_reason")
++
++                # Parse
++                if parse_fn:
++                    try:
++                        parsed_output = parse_fn(response)
++                        parsed_successfully = True
++                    except Exception as pe:
++                        parse_error = str(pe)
++                        parsed_successfully = False
++                else:
++                    parsed_output = response
++                    parsed_successfully = True
+ 
+         except Exception as exc:
+             latency_ms = (time.monotonic() - start) * 1000
+diff --git a/persistence/repository.py b/persistence/repository.py
+index 3c51103..8aa7e0f 100644
+--- a/persistence/repository.py
++++ b/persistence/repository.py
+@@ -3,7 +3,7 @@ from __future__ import annotations
+ from datetime import datetime
+ from typing import Optional
+ 
+-from sqlalchemy import select
++from sqlalchemy import func, select
+ 
+ from persistence.database import get_db_session
+ from persistence.models import (
+@@ -99,6 +99,20 @@ class TicketRepository:
+             pr_branch = pr_result.branch_name
+             pr_outcome = PROutcome.PENDING if pr_result.pr_url else PROutcome.NOT_CREATED
+ 
++        # Sum token counts directly from LLMCallLog rows ΓÇö workflow state never
++        # accumulates total_tokens_used so state.get() always returns 0.
++        total_tokens = 0
++        try:
++            with get_db_session() as tok_session:
++                result = tok_session.execute(
++                    select(func.sum(LLMCallLog.total_token_count)).where(
++                        LLMCallLog.run_id == run_id
++                    )
++                )
++                total_tokens = result.scalar() or 0
++        except Exception:
++            total_tokens = state.get("total_tokens_used", 0)
++
+         updates = dict(
+             status=status,
+             completed_at=datetime.utcnow(),
+@@ -118,7 +132,7 @@ class TicketRepository:
+             pr_outcome=pr_outcome,
+             total_duration_seconds=duration,
+             total_llm_calls=state.get("total_llm_calls", 0),
+-            total_tokens_used=state.get("total_tokens_used", 0),
++            total_tokens_used=total_tokens,
+             error_occurred=error_occurred,
+             error_phase=str(phase) if error_occurred else None,
+             error_message="; ".join(errors) if errors else None,
+diff --git a/schemas/code_proposal.py b/schemas/code_proposal.py
+index bc8ed2a..63f5588 100644
+--- a/schemas/code_proposal.py
++++ b/schemas/code_proposal.py
+@@ -1,9 +1,10 @@
+ from __future__ import annotations
+ 
++import json
+ from enum import Enum
+-from typing import Optional
++from typing import Any, Optional
+ 
+-from pydantic import BaseModel, Field
++from pydantic import BaseModel, Field, model_validator
+ 
+ 
+ class ChangeType(str, Enum):
+@@ -41,3 +42,35 @@ class CodeProposal(BaseModel):
+     confidence_score: float = Field(..., ge=0.0, le=1.0)
+     caveats: list[str] = Field(default_factory=list)
+     raw_llm_response: Optional[str] = None
++
++    @model_validator(mode="before")
++    @classmethod
++    def _coerce_json_strings(cls, values: Any) -> Any:
++        """AWS Bedrock function-calling sometimes serialises nested arrays and
++        objects as JSON strings instead of native JSON.  This validator detects
++        that pattern and parses the string back into the expected Python type
++        before Pydantic runs field-level validation."""
++        if not isinstance(values, dict):
++            return values
++        list_fields = (
++            "file_changes",
++            "new_dependencies",
++            "configuration_changes",
++            "migration_scripts",
++            "caveats",
++        )
++        for field in list_fields:
++            val = values.get(field)
++            if isinstance(val, str):
++                try:
++                    # strict=False allows literal control characters (e.g. raw
++                    # newlines inside proposed_content) that Bedrock sometimes
++                    # emits when serialising file diffs as a JSON string.
++                    values[field] = json.loads(val, strict=False)
++                except (json.JSONDecodeError, ValueError):
++                    # JSON is structurally broken (unescaped inner quotes from
++                    # Bedrock double-serialising code content). Fall back to
++                    # empty list so the rest of CodeProposal can still be
++                    # created and the pipeline continues without a hard crash.
++                    values[field] = []
++        return values
+diff --git a/schemas/completeness.py b/schemas/completeness.py
+index a1cd4e9..c142f4c 100644
+--- a/schemas/completeness.py
++++ b/schemas/completeness.py
+@@ -1,9 +1,10 @@
+ from __future__ import annotations
+ 
++import json
+ from enum import Enum
+-from typing import Optional
++from typing import Any, Optional
+ 
+-from pydantic import BaseModel, Field
++from pydantic import BaseModel, Field, model_validator
+ 
+ 
+ class CompletenessDecision(str, Enum):
+@@ -31,3 +32,17 @@ class CompletenessResult(BaseModel):
+         default=None,
+         description="Raw LLM output before parsing, stored for audit",
+     )
++
++    @model_validator(mode="before")
++    @classmethod
++    def _coerce_json_strings(cls, values: Any) -> Any:
++        if not isinstance(values, dict):
++            return values
++        for field in ("missing_fields", "clarification_questions"):
++            val = values.get(field)
++            if isinstance(val, str):
++                try:
++                    values[field] = json.loads(val, strict=False)
++                except (json.JSONDecodeError, ValueError):
++                    values[field] = []
++        return values
+diff --git a/schemas/confluence.py b/schemas/confluence.py
+index 36d2dbc..cd6c465 100644
+--- a/schemas/confluence.py
++++ b/schemas/confluence.py
+@@ -1,8 +1,9 @@
+ from __future__ import annotations
+ 
+-from typing import Optional
++import json
++from typing import Any, Optional
+ 
+-from pydantic import BaseModel, Field
++from pydantic import BaseModel, Field, model_validator
+ 
+ 
+ class ConfluencePage(BaseModel):
+@@ -49,3 +50,17 @@ class ConfluenceContext(BaseModel):
+             "after the ticket work is completed"
+         ),
+     )
++
++    @model_validator(mode="before")
++    @classmethod
++    def _coerce_json_strings(cls, values: Any) -> Any:
++        if not isinstance(values, dict):
++            return values
++        for field in ("pages_found", "search_queries_used", "doc_update_suggestions"):
++            val = values.get(field)
++            if isinstance(val, str):
++                try:
++                    values[field] = json.loads(val, strict=False)
++                except (json.JSONDecodeError, ValueError):
++                    values[field] = []
++        return values
+diff --git a/schemas/plan.py b/schemas/plan.py
+index 45db982..2b08cdd 100644
+--- a/schemas/plan.py
++++ b/schemas/plan.py
+@@ -1,9 +1,10 @@
+ from __future__ import annotations
+ 
++import json
+ from enum import Enum
+-from typing import Optional
++from typing import Any, Optional
+ 
+-from pydantic import BaseModel, Field
++from pydantic import BaseModel, Field, model_validator
+ 
+ 
+ class RiskLevel(str, Enum):
+@@ -36,3 +37,22 @@ class ImplementationPlan(BaseModel):
+     confidence_score: float = Field(..., ge=0.0, le=1.0)
+     assumptions: list[str] = Field(default_factory=list)
+     raw_llm_response: Optional[str] = None
++
++    @model_validator(mode="before")
++    @classmethod
++    def _coerce_json_strings(cls, values: Any) -> Any:
++        if not isinstance(values, dict):
++            return values
++        for field in (
++            "impacted_components",
++            "implementation_steps",
++            "deployment_considerations",
++            "assumptions",
++        ):
++            val = values.get(field)
++            if isinstance(val, str):
++                try:
++                    values[field] = json.loads(val, strict=False)
++                except (json.JSONDecodeError, ValueError):
++                    values[field] = []
++        return values
+diff --git a/schemas/test_suggestion.py b/schemas/test_suggestion.py
+index 3ceee84..25b30c0 100644
+--- a/schemas/test_suggestion.py
++++ b/schemas/test_suggestion.py
+@@ -1,9 +1,10 @@
+ from __future__ import annotations
+ 
++import json
+ from enum import Enum
+-from typing import Optional
++from typing import Any, Optional
+ 
+-from pydantic import BaseModel, Field
++from pydantic import BaseModel, Field, model_validator
+ 
+ 
+ class TestType(str, Enum):
+@@ -41,3 +42,22 @@ class TestSuggestions(BaseModel):
+     test_fixtures_needed: list[str] = Field(default_factory=list)
+     confidence_score: float = Field(..., ge=0.0, le=1.0)
+     raw_llm_response: Optional[str] = None
++
++    @model_validator(mode="before")
++    @classmethod
++    def _coerce_json_strings(cls, values: Any) -> Any:
++        if not isinstance(values, dict):
++            return values
++        for field in (
++            "suggested_test_file_paths",
++            "test_cases",
++            "coverage_targets",
++            "test_fixtures_needed",
++        ):
++            val = values.get(field)
++            if isinstance(val, str):
++                try:
++                    values[field] = json.loads(val, strict=False)
++                except (json.JSONDecodeError, ValueError):
++                    values[field] = []
++        return values
